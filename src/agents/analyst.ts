@@ -8,13 +8,68 @@ const openai = new OpenAI({
 });
 
 /**
- * Analyze research and produce trade recommendation using GPT-5 nano
+ * Analyze research and produce trade recommendation
+ * Uses pre-computed analysis for weather markets (FREE), LLM for others
  */
 export async function analyzeOpportunity(research: ResearchResult): Promise<TradeRecommendation> {
   const market = research.market;
 
   console.log(`\nAnalyzing: ${market.title}`);
 
+  // If we have pre-computed analysis (from direct API), use it (FREE)
+  if (research.precomputedAnalysis) {
+    console.log('[Analyst] Using pre-computed analysis (FREE - no LLM call)');
+    return analyzeWithPrecomputed(research);
+  }
+
+  // Otherwise, use LLM
+  return analyzeWithLLM(research);
+}
+
+/**
+ * Use pre-computed analysis (for weather markets)
+ */
+function analyzeWithPrecomputed(research: ResearchResult): TradeRecommendation {
+  const market = research.market;
+  const precomputed = research.precomputedAnalysis!;
+
+  const currentPrice = (market.yesBid + market.yesAsk) / 2;
+  const edge = (precomputed.fairProbability - currentPrice) / 100;
+
+  // Determine action based on edge
+  let action: 'buy_yes' | 'buy_no' | 'pass' = 'pass';
+  if (edge > config.trading.minEdge) {
+    action = 'buy_yes';
+  } else if (edge < -config.trading.minEdge) {
+    action = 'buy_no';
+  }
+
+  const { contracts, cost } = calculatePositionSize(
+    Math.abs(edge),
+    precomputed.confidence,
+    action,
+    market
+  );
+
+  return {
+    market,
+    research,
+    fairProbability: precomputed.fairProbability,
+    currentPrice,
+    edge: Math.abs(edge),
+    confidence: precomputed.confidence,
+    action,
+    recommendedContracts: contracts,
+    maxCost: cost,
+    reasoning: precomputed.reasoning
+  };
+}
+
+/**
+ * Use LLM for analysis (costs money)
+ */
+async function analyzeWithLLM(research: ResearchResult): Promise<TradeRecommendation> {
+  const market = research.market;
   const prompt = buildAnalysisPrompt(research);
 
   try {

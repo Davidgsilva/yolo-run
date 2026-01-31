@@ -30,6 +30,12 @@ export interface ResearchResult {
   newsItems: NewsItem[];
   dataPoints: DataPoint[];
   summary: string;
+  // Pre-computed analysis (for weather markets with direct API data)
+  precomputedAnalysis?: {
+    fairProbability: number;
+    confidence: 'high' | 'medium' | 'low';
+    reasoning: string;
+  };
 }
 
 export interface NewsItem {

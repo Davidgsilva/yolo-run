@@ -1,6 +1,8 @@
 import OpenAI from 'openai';
 import { config } from '../config';
 import { MarketOpportunity, ResearchResult, NewsItem, DataPoint } from '../kalshi/types';
+import { analyzeWeatherMarket } from '../data/weather';
+import { getCache, setCache, marketCacheKey } from '../data/cache';
 
 // Initialize OpenAI client
 const openai = new OpenAI({
@@ -8,11 +10,67 @@ const openai = new OpenAI({
 });
 
 /**
- * Research a market opportunity using GPT-5 nano with web search
+ * Check if this is a weather market
  */
-export async function researchMarket(market: MarketOpportunity): Promise<ResearchResult> {
+function isWeatherMarket(market: MarketOpportunity): boolean {
+  return market.category === 'weather' || market.ticker.includes('KXHIGH');
+}
+
+/**
+ * Research a weather market using direct API calls (no LLM cost)
+ */
+async function researchWeatherMarket(market: MarketOpportunity): Promise<ResearchResult> {
   console.log(`\nResearching: ${market.title}`);
   console.log(`Ticker: ${market.ticker}`);
+  console.log('[Weather] Using direct weather.gov API (FREE)');
+
+  try {
+    const analysis = await analyzeWeatherMarket(market.ticker, market.title);
+
+    const research: ResearchResult = {
+      market,
+      newsItems: [],
+      dataPoints: [
+        {
+          label: 'NWS Forecast High',
+          value: `${analysis.forecastHigh}°F`,
+          source: 'weather.gov'
+        },
+        {
+          label: 'Fair Probability',
+          value: `${analysis.fairProbability}%`,
+          source: 'calculated'
+        },
+        {
+          label: 'Forecast Confidence',
+          value: analysis.confidence,
+          source: 'weather.gov'
+        }
+      ],
+      summary: analysis.reasoning,
+      // Store pre-computed analysis for the analyst to use
+      precomputedAnalysis: {
+        fairProbability: analysis.fairProbability,
+        confidence: analysis.confidence,
+        reasoning: analysis.reasoning
+      }
+    };
+
+    console.log('Research Summary:', research.summary.slice(0, 200) + '...');
+    console.log(`Forecast: ${analysis.forecastHigh}°F, Fair prob: ${analysis.fairProbability}%`);
+
+    return research;
+
+  } catch (error: any) {
+    console.error('[Weather] Direct API failed, falling back to web search:', error.message);
+    return researchWithWebSearch(market);
+  }
+}
+
+/**
+ * Research using GPT-5 nano with web search (costs money)
+ */
+async function researchWithWebSearch(market: MarketOpportunity): Promise<ResearchResult> {
   console.log('Searching the web for relevant information...\n');
 
   const prompt = buildResearchPrompt(market);
@@ -44,7 +102,6 @@ export async function researchMarket(market: MarketOpportunity): Promise<Researc
   } catch (error: any) {
     console.error('Research error:', error.message);
 
-    // Return empty research on error
     return {
       market,
       newsItems: [],
@@ -52,6 +109,38 @@ export async function researchMarket(market: MarketOpportunity): Promise<Researc
       summary: 'Research failed: ' + error.message
     };
   }
+}
+
+/**
+ * Research a market opportunity - routes to appropriate data source
+ */
+export async function researchMarket(market: MarketOpportunity): Promise<ResearchResult> {
+  // Check cache first
+  const cacheKey = marketCacheKey(market.ticker);
+  const cached = getCache<ResearchResult>(cacheKey);
+
+  if (cached) {
+    console.log(`\nResearching: ${market.title}`);
+    console.log(`[Cache] Using cached research (saves API cost)`);
+    return { ...cached, market }; // Update market with current prices
+  }
+
+  let research: ResearchResult;
+
+  // Route to appropriate research method
+  if (isWeatherMarket(market)) {
+    research = await researchWeatherMarket(market);
+  } else {
+    console.log(`\nResearching: ${market.title}`);
+    console.log(`Ticker: ${market.ticker}`);
+    research = await researchWithWebSearch(market);
+  }
+
+  // Cache the result (1 hour for weather, 30 min for others)
+  const ttl = isWeatherMarket(market) ? 60 * 60 * 1000 : 30 * 60 * 1000;
+  setCache(cacheKey, research, ttl);
+
+  return research;
 }
 
 /**
