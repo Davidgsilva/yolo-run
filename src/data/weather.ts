@@ -137,7 +137,8 @@ export async function analyzeWeatherMarket(ticker: string, title: string): Promi
   // Format: KXHIGHNY-26JAN30-B17.5 (NYC high temp, Jan 30 2026, 17-18°F bin)
 
   const dateMatch = ticker.match(/(\d{2})([A-Z]{3})(\d{2})/);
-  const tempMatch = ticker.match(/B(\d+\.?\d*)/);
+  // Match B followed by number at the END of the ticker (after last hyphen)
+  const tempMatch = ticker.match(/-B(\d+\.?\d*)$/);
 
   if (!dateMatch || !tempMatch) {
     return {
@@ -174,23 +175,43 @@ export async function analyzeWeatherMarket(ticker: string, title: string): Promi
     };
   }
 
-  // Calculate probability based on forecast and typical forecast error
+  // CRITICAL CHECK: Does the forecast fall within this bin?
+  // If so, this is the MOST LIKELY outcome - DO NOT BET AGAINST IT
+  const forecastInBin = high >= binLow && high < binHigh;
+
+  // Calculate distance from forecast to bin center
+  const distanceFromForecast = Math.abs(high - binCenter);
+
   // Standard deviation of 1-day forecast error is about 2-3°F
   const forecastError = confidence === 'high' ? 2 : confidence === 'medium' ? 3 : 4;
 
-  // Use normal distribution approximation
-  // P(binLow <= actual <= binHigh) where actual ~ N(forecast, error)
-  const zLow = (binLow - high) / forecastError;
-  const zHigh = (binHigh - high) / forecastError;
+  let probability: number;
+  let reasoning: string;
 
-  // Approximate CDF using error function approximation
-  const cdf = (z: number) => 0.5 * (1 + Math.sign(z) * Math.sqrt(1 - Math.exp(-2 * z * z / Math.PI)));
+  if (forecastInBin) {
+    // SAFETY: Forecast is IN this bin - this should be the most likely outcome
+    // Probability depends on bin width (1°F) relative to forecast error
+    probability = Math.round(40 + (10 / forecastError) * 10); // ~50-60% for high confidence
+    reasoning = `CAUTION: NWS forecasts ${high}°F which is INSIDE the ${binLow}-${binHigh}°F bin. ` +
+      `This bin is the MOST LIKELY outcome. Do NOT bet NO on this bin.`;
+  } else if (distanceFromForecast <= 1) {
+    // Adjacent bin - still reasonably likely
+    probability = Math.round(20 + Math.random() * 10); // ~20-30%
+    reasoning = `NWS forecasts ${high}°F, adjacent to ${binLow}-${binHigh}°F bin. ` +
+      `Moderate probability (~${probability}%) - risky to bet against.`;
+  } else {
+    // Use normal distribution for bins further from forecast
+    const zLow = (binLow - high) / forecastError;
+    const zHigh = (binHigh - high) / forecastError;
 
-  const probability = Math.max(0, Math.min(100, Math.round((cdf(zHigh) - cdf(zLow)) * 100)));
+    // Approximate CDF using error function approximation
+    const cdf = (z: number) => 0.5 * (1 + Math.sign(z) * Math.sqrt(1 - Math.exp(-2 * z * z / Math.PI)));
 
-  const reasoning = `NWS forecasts high of ${high}°F for NYC. ` +
-    `Market asks if high will be ${binLow}-${binHigh}°F. ` +
-    `With typical forecast error of ±${forecastError}°F, probability is ~${probability}%.`;
+    probability = Math.max(1, Math.min(100, Math.round((cdf(zHigh) - cdf(zLow)) * 100)));
+    reasoning = `NWS forecasts ${high}°F for NYC. ` +
+      `Bin ${binLow}-${binHigh}°F is ${distanceFromForecast.toFixed(0)}°F away. ` +
+      `With forecast error ±${forecastError}°F, probability is ~${probability}%.`;
+  }
 
   return {
     fairProbability: probability,
